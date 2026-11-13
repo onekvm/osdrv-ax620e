@@ -26,7 +26,7 @@ Pro 默认由 VIN 与 VENC 共用 `onekvm-lazy-cma`。采集帧优先从普通�
 
 设备通过 `onekvm,lazy-cma` phandle 选择共享供应者。VIN 的 vb2 缓冲由 dma-buf 持有、映射并原样导出；VENC 仍向用户态返回总线地址，mmap 由 dma-buf 保持页的引用。`vcmd_core.c` 适配映射入口，不修改 `eswin/` 供应商源码。分配 FREE／关闭设备 fd 后，活跃 VMA 继续持有缓冲，最后一个引用关闭才进入保留池。
 
-lazy-cma 设备树下，VIN 把采集缓冲以可缓存方式映射给用户态（模块参数 `cached_mmap`，默认开，修改后对新映射生效）。缓存归属随缓冲移交：QBUF 撤掉用户页表项并回写用户态可能写脏的缓存行；DQBUF 后首次访问先失效整块缓冲再整块映射，每帧一次缺页。不读像素的客户端（如 Core，帧以 dma-buf 交给后级）不产生缺页，也没有缓存操作。计数在 VIN 平台设备的 `cached_mmap_stats`。导出的 dma-buf 和 no-map 预留区布局仍不经缓存。105 上 `memcpy` 一帧 1080p：缓存映射 3.2 ms（含缺页与失效），非缓存 42 ms。
+lazy-cma 设备树下，VIN 把采集缓冲以可缓存方式映射给用户态（模块参数 `cached_mmap`，默认开，修改后对新映射生效）。缓存归属随缓冲移交：QBUF 撤掉用户页表项并回写用户态可能写脏的缓存行；DQBUF 后首次访问先失效整块缓冲再整块映射，每帧一次缺页。不读像素的客户端（如 Core，帧以 dma-buf 交给后级）不产生缺页，也没有缓存操作。计数在 VIN 平台设备的 `cached_mmap_stats`。导出的 dma-buf 和 no-map 预留区布局仍不经缓存。NanoKVM Pro Desk 上 `memcpy` 一帧 1080p：缓存映射 3.2 ms（含缺页与失效），非缓存 42 ms。
 
 没有此 phandle 时继续兼容原有设备树：
 
@@ -40,7 +40,7 @@ lazy-cma 设备树下，VIN 把采集缓冲以可缓存方式映射给用户态�
 
 `ax630c_venc_v4l2` 是 `ax630c_venc_vcmd` 的内核内客户端：VCMD 驱动注册子设备 `ax630c-venc`，编码器在其上建立 `/dev/videoN`，与 Core 的用户态编码会话共享命令调度。OUTPUT 队列支持 MMAP 与 DMABUF 导入，CAPTURE 队列为 MMAP；工作缓冲取自默认 CMA。码控为整数实现（`ax630c_venc_rc.h`），与 onekvm-video-ax630c 的 `vcenc_rc.h` 逐帧一致。统计见 `/sys/bus/platform/devices/ax630c-venc/stats`。
 
-零拷贝用法：`v4l2src io-mode=dmabuf ! v4l2h264enc output-io-mode=dmabuf-import`，105 上 1080p60 实测 60 fps、进程 CPU 约 6%。ffmpeg 8 的 `v4l2` 输入与 `*_v4l2m2m` 只走 MMAP 复制：VIN 映射经缓存（lazy-cma 布局）时 1080p60 达 60 fps、进程 CPU 约 49%，默认输出和 `-r 60` 也一样；no-map 预留区布局下映射不经缓存，约 24.5 fps、进程 CPU 约 117%。VIN 按帧完成时间戳测量输入帧率，经 `G_PARM` 和 `ENUM_FRAMEINTERVALS` 报告（接近标准帧率时取 n/1 或 n×1000/1001），ffmpeg 与 GStreamer 不指定帧率即可得到 60 fps 和对应的编码级别；开机后还没有采集过时报告未知。此时复制路径跟不上 60 fps 恒定帧率，默认输出和 `-r 60` 都会补帧并越积越多，需加 `-fps_mode passthrough`。采集尺寸大于输入时收不到帧（DQBUF 一直阻塞），之后第一次按正确尺寸开流也可能不出帧，再开一次即恢复。每个队列最多 16 个缓冲，均取自默认 CMA。
+零拷贝用法：`v4l2src io-mode=dmabuf ! v4l2h264enc output-io-mode=dmabuf-import`，NanoKVM Pro Desk 上 1080p60 实测 60 fps、进程 CPU 约 6%。ffmpeg 8 的 `v4l2` 输入与 `*_v4l2m2m` 只走 MMAP 复制：VIN 映射经缓存（lazy-cma 布局）时 1080p60 达 60 fps、进程 CPU 约 49%，默认输出和 `-r 60` 也一样；no-map 预留区布局下映射不经缓存，约 24.5 fps、进程 CPU 约 117%。VIN 按帧完成时间戳测量输入帧率，经 `G_PARM` 和 `ENUM_FRAMEINTERVALS` 报告（接近标准帧率时取 n/1 或 n×1000/1001），ffmpeg 与 GStreamer 不指定帧率即可得到 60 fps 和对应的编码级别；开机后还没有采集过时报告未知。此时复制路径跟不上 60 fps 恒定帧率，默认输出和 `-r 60` 都会补帧并越积越多，需加 `-fps_mode passthrough`。采集尺寸大于输入时收不到帧（DQBUF 一直阻塞），之后第一次按正确尺寸开流也可能不出帧，再开一次即恢复。每个队列最多 16 个缓冲，均取自默认 CMA。
 
 这些驱动原在 `linux-6.18-ax620e` 的 `drivers/media/platform/axera/`，历史提交已随目录迁入本仓库。
 
