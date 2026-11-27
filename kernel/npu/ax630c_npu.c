@@ -102,6 +102,7 @@ struct axnpu {
 	void __iomem *regs;
 	void __iomem *pmu;
 	phys_addr_t ocm_phys;
+	bool ax620q;
 	struct miscdevice misc;
 	struct mutex lock;	/* one program at a time */
 	struct completion done;
@@ -178,10 +179,10 @@ static void axnpu_hw_init(struct axnpu *npu)
 	int i;
 
 	w(npu, GLB + GLB_RST_CLR, 0xfff);
-	/* EU 800 MHz, GLB source 3, timer source 5 (switched with its clock off). */
+	/* AX620Q selects VPLL0 (594 MHz); AX630C uses NPLL (800 MHz). */
 	w(npu, GLB + GLB_EB0_CLR, 0x2);
 	mux = r(npu, GLB + GLB_MUX) & ~0xffu;
-	w(npu, GLB + GLB_MUX, mux | 4 | (3 << 3) | (5 << 5));
+	w(npu, GLB + GLB_MUX, mux | (npu->ax620q ? 3 : 4) | (3 << 3) | (5 << 5));
 	w(npu, GLB + GLB_EB0_SET, 0x2);
 	w(npu, GLB + GLB_EB0_CLR, 0x4);
 	w(npu, GLB + GLB_EB0_SET, 0xfffffffb);
@@ -354,7 +355,8 @@ static long axnpu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case ONEKVM_AXNPU_IOC_INFO: {
 		struct onekvm_axnpu_info info = {
-			.struct_size = sizeof(info), .ocm_size = OCM_SIZE, .eu_clock_mhz = 800,
+			.struct_size = sizeof(info), .ocm_size = OCM_SIZE,
+			.eu_clock_mhz = f->npu->ax620q ? 594 : 800,
 		};
 		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
 	}
@@ -525,6 +527,7 @@ static int axnpu_probe(struct platform_device *pdev)
 	if (!npu)
 		return -ENOMEM;
 	npu->dev = dev;
+	npu->ax620q = of_device_is_compatible(dev->of_node, "onekvm,ax620q-npu");
 	mutex_init(&npu->lock);
 	init_completion(&npu->done);
 
@@ -589,6 +592,7 @@ static void axnpu_remove(struct platform_device *pdev)
 
 static const struct of_device_id axnpu_of_match[] = {
 	{ .compatible = "onekvm,ax630c-npu" },
+	{ .compatible = "onekvm,ax620q-npu" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, axnpu_of_match);
