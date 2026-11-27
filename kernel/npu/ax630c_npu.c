@@ -30,6 +30,7 @@
 #include <linux/xarray.h>
 
 #include "../../include/uapi/onekvm/ax630c_npu.h"
+#include "../lazy_cma_client.h"
 
 #define EU(n)		(0x10000 * (n))
 #define DISP		0x40000
@@ -112,6 +113,7 @@ struct axnpu {
 };
 
 struct axnpu_buf {
+	struct ax_lazy_buffer lazy;
 	void *cpu;		/* coherent buffers */
 	struct page *pages;	/* cached buffers */
 	dma_addr_t dma;
@@ -120,6 +122,14 @@ struct axnpu_buf {
 
 static int axnpu_buf_alloc(struct device *dev, struct axnpu_buf *b)
 {
+	if (ax_lazy_enabled(dev)) {
+		int ret = ax_lazy_alloc(dev, b->size, &b->lazy, false);
+
+		if (ret)
+			return ret;
+		b->dma = sg_dma_address(b->lazy.sgt->sgl);
+		return 0;
+	}
 	if (cached) {
 		b->pages = dma_alloc_pages(dev, b->size, &b->dma, DMA_BIDIRECTIONAL, GFP_KERNEL);
 		if (!b->pages)
@@ -134,7 +144,9 @@ static int axnpu_buf_alloc(struct device *dev, struct axnpu_buf *b)
 
 static void axnpu_buf_free(struct device *dev, struct axnpu_buf *b)
 {
-	if (b->pages)
+	if (b->lazy.dbuf)
+		ax_lazy_free(&b->lazy);
+	else if (b->pages)
 		dma_free_pages(dev, b->size, b->pages, b->dma, DMA_BIDIRECTIONAL);
 	else
 		dma_free_coherent(dev, b->size, b->cpu, b->dma);
@@ -425,7 +437,12 @@ static long axnpu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			mutex_unlock(&f->lock);
 			return -EINVAL;
 		}
-		if (b->pages) {
+		if (b->lazy.dbuf) {
+			if (y.direction == ONEKVM_AXNPU_SYNC_TO_DEVICE)
+				wmb();
+			else
+				rmb();
+		} else if (b->pages) {
 			if (y.direction == ONEKVM_AXNPU_SYNC_TO_DEVICE)
 				dma_sync_single_for_device(f->npu->dev, b->dma + y.offset, size,
 							   DMA_BIDIRECTIONAL);
@@ -473,6 +490,8 @@ static int axnpu_mmap(struct file *file, struct vm_area_struct *vma)
 	if (!b || len > b->size)
 		return -EINVAL;
 	vma->vm_pgoff = 0;
+	if (b->lazy.dbuf)
+		return dma_buf_mmap(b->lazy.dbuf, vma, 0);
 	if (b->pages)
 		return dma_mmap_pages(f->npu->dev, vma, len, b->pages);
 	return dma_mmap_coherent(f->npu->dev, vma, b->cpu, b->dma, len);
@@ -549,6 +568,12 @@ static int axnpu_probe(struct platform_device *pdev)
 	if (rc)
 		return rc;
 
+	if (ax_lazy_enabled(dev)) {
+		rc = ax_lazy_ready(dev);
+		if (rc)
+			return dev_err_probe(dev, rc, "lazy CMA pool unavailable\n");
+	}
+
 	irq = platform_get_irq_byname(pdev, "done");
 	if (irq < 0)
 		return irq;
@@ -609,3 +634,5 @@ module_platform_driver(axnpu_driver);
 
 MODULE_DESCRIPTION("Open AX630C NPU driver");
 MODULE_LICENSE("GPL");
+
+MODULE_IMPORT_NS("DMA_BUF");

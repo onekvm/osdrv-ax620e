@@ -136,6 +136,10 @@ def main():
     props = list(NPU_PROPS)
     if b"sipeed,nanokvm-go" in dict(root[1]).get("compatible", b"").split(b"\0"):
         props[0] = ("compatible", b"onekvm,ax620q-npu\0")
+        pool = next((dict(c[1]) for c in root[2]
+                     if dict(c[1]).get("compatible") == b"onekvm,lazy-cma\0"), None)
+        if pool and "phandle" in pool:
+            props.append(("onekvm,lazy-cma", pool["phandle"]))
     soc[2].append([NODE, props, []])
     open(sys.argv[2], 'wb').write(build(root, rsv, boot_cpu))
 
