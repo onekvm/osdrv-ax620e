@@ -16,13 +16,13 @@ OneKVM's own video drivers for NanoKVM Pro (AX630C) and NanoKVM Go (AX620Q), bui
 | Path | Contents |
 | --- | --- |
 | `tools/ax630c_npu_dtb.py` | Adds the NPU node (`onekvm,ax630c-npu`, registers 0x3800000, OCM 0x3000000, PMU 0x2100000, SPI 38/42) under `/soc` in the Pro DTB; the kernel dts does not describe the NPU, so the distro calls this when packaging the boot DTB |
-| `tools/ax620e_media_dtb.py` | Rewrites the Pro kernel DTB: replaces the two private regions with a shared lazy-cma pool, or keeps the legacy separate reusable CMA regions; called by the distro when building the boot DTB |
+| `tools/ax620e_media_dtb.py` | Rewrites the Pro and Go DTBs when the distro packages the boot image |
 | `kernel/vc8000e/vcenc/` | VC8000E register and bitstream-header generation code used by the V4L2 encoder, taken verbatim from onekvm-video-ax630c; provenance in `UPSTREAM.md` |
 | `tests/` | Host tests: `make -C tests test` (includes DTB rewriting, frame-by-frame comparison of the encoder rate control against the reference implementation, the VIN frame-rate estimate, and the cache ownership of cached VIN mappings against a cache-line model) |
 
 ## Memory
 
-On Pro, VIN and VENC share `onekvm-lazy-cma` by default. Capture frames are preferably migrated out of normal memory on demand, and large encoder blocks are preferably taken from the shared 96 MiB reusable CMA pool; freed buffers are kept for reuse and returned to Linux under memory pressure. The default 100 MiB CMA and the fixed 8 MiB command region are unchanged. The machine variables are `ONEKVM_PRO_LAZY_CMA` and `ONEKVM_PRO_LAZY_CMA_POOL_MIB`; the kernel dts is not modified. `--lazy-pool-mib` accepts multiples of 4 MiB from 0 to 96 MiB; 0 is only suitable for experiments that do not rely on large-block backing. 4K30 under stress still needs about 90.9 MiB of CMA, so the default shared pool stays at 96 MiB.
+On Pro, VIN and VENC share `onekvm-lazy-cma` by default. Capture frames are preferably migrated out of normal memory on demand, and large encoder blocks are preferably taken from the shared 96 MiB reusable CMA pool; freed buffers are kept for reuse and returned to Linux under memory pressure. The boot DTB retains the default 100 MiB CMA and the fixed 8 MiB command region. Go also uses a shared pool, with a default size of 64 MiB. The distro passes the machine's `ONEKVM_LAZY_CMA_POOL_MIB` to `ax620e_media_dtb.py` as `--lazy-pool-mib` when it packages the boot image. The size must be a multiple of 4 MiB, up to 96 MiB on Pro or 88 MiB on Go. A size of 0 keeps lazy CMA active with ordinary memory as its only source. Use 0 only for experiments that can run without the shared pool. On Pro, 4K30 under stress still needs about 90.9 MiB of CMA.
 
 Devices select the shared supplier through the `onekvm,lazy-cma` phandle. VIN vb2 buffers are held and mapped by a dma-buf and exported as-is; VENC still returns bus addresses to user space, and its mmap keeps page references through the dma-buf. `vcmd_core.c` adapts the mmap entry point without modifying the `eswin/` vendor sources. After an allocation is FREEd or the device fd is closed, active VMAs keep holding the buffer; it enters the retained pool only when the last reference is dropped.
 
@@ -32,7 +32,7 @@ Without this phandle, the original device trees remain supported:
 
 - VIN: `dma_alloc_coherent()` allocates from the device CMA region. The buffer-count limit is estimated from actual usage: in a `no-map` region each block is rounded up to a power of two, in a CMA region to `CONFIG_CMA_ALIGNMENT` (1 MiB). At 4096×2160 each block is 17 MiB, so 96 MiB holds 5 blocks (the old 32 MiB-per-block estimate allowed only 3).
 - VC8000E: when the region is `reusable`, each `HANTRO_IOCH_ALLOC_FRAMEBUF` calls `dma_alloc_pages()` and freeing returns the pages immediately; when it is still `no-map`, addresses are allocated within the fixed range as before. The user-space ABI is unchanged.
-- With `ONEKVM_PRO_MEDIA_REUSABLE=1` and `ONEKVM_PRO_LAZY_CMA=0`, two separate reusable pools are kept; with the former also disabled, the no-map layout is kept. Go keeps its original layout.
+- Running `ax620e_media_dtb.py` without `--lazy-pool-mib` produces two separate reusable pools. Using the original kernel DTB keeps the no-map layout.
 
 `tests/dma-lifetime.c` is an on-device test, built by the distro into the `ax620e-dma-lifetime-test` deploy artifact. With the video service stopped, it checks zeroing, rejection of cross-owner mappings, and active mappings during FREE/close/reclaim. `tests/vin-cached-mmap.c` (deploy artifact `ax620e-vin-cached-mmap-test`) runs on a lazy-cma device with the video service stopped and an input present: untouched mappings cost nothing, cached reads equal the uncached dma-buf view, data written through the mapping never reaches the next frame, and each frame costs one fault, invalidate and clean. Host layout tests still run with `make -C tests test`.
 
