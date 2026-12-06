@@ -1,5 +1,5 @@
 - Modules are built only through the `onekvm-distro` OpenEmbedded build: `ONEKVM_DEBUG_WORKTREES=osdrv-ax620e make ONEKVM_MACHINE=onekvm-nanokvm-pro build package onekvm-ax620e-media-modules` (for Go use `ONEKVM_MACHINE=onekvm-nanokvm-go`). Do not cross-compile outside that build.
 - Keep module package names as `kernel-module-<module name>`; the `onekvm-video-ax630c` backend depends on them. Renaming a module requires updating the backend recipe.
-- The Pro device-tree memory layout is rewritten by `tools/ax620e_media_dtb.py` when `onekvm-distro` packages the boot image; do not change the kernel dts. When changing the memory model of the tool or the drivers, also update `tests/` (`make -C tests test`); formal releases bump the system version `y`.
+- The Pro and Go device-tree memory layouts are rewritten by `tools/ax620e_media_dtb.py` when `onekvm-distro` packages the boot image; do not change the kernel dts. When changing the memory model of the tool or the drivers, also update `tests/` (`make -C tests test`); formal releases bump the system version `y`.
 - `kernel/vc8000e/eswin/` is vendor source; keep it unmodified so it can be resynced.
-- Test devices: 105 for Pro, 140 for Go. Never `git push` without consent. Write work logs to `local-docs/` (gitignored).
+- Test devices: a NanoKVM Pro Desk for Pro and a NanoKVM Go for Go (see the workspace device docs). Never `git push` without consent. Write work logs to `local-docs/` (gitignored).

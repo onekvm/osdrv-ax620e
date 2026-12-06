@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Add the AX630C NPU node to a built NanoKVM Pro DTB.
+"""Add the NPU node to a built NanoKVM Pro or Go DTB.
 
 The kernel device tree does not describe the NPU; the open driver
 (kernel/npu, onekvm,ax630c-npu) binds to this node:
@@ -18,6 +18,10 @@ The kernel device tree does not describe the NPU; the open driver
 The node goes under /soc (a simple bus with an identity mapping and two
 address and size cells; the GIC is the root's interrupt parent). An
 existing npu@3800000 node is replaced.
+
+On NanoKVM Go, the compatible is switched to "onekvm,ax620q-npu" and
+"onekvm,lazy-cma" is wired to the top-level lazy CMA node when present, so
+this script must run after ax620e_media_dtb.py.
 
 usage: ax630c_npu_dtb.py IN.dtb OUT.dtb
 """
@@ -133,7 +137,14 @@ def main():
             or props.get('ranges') != b''):
         raise SystemExit('/soc must map 1:1 with 2 address and 2 size cells')
     soc[2] = [c for c in soc[2] if c[0] != NODE]
-    soc[2].append([NODE, list(NPU_PROPS), []])
+    props = list(NPU_PROPS)
+    if b"sipeed,nanokvm-go" in dict(root[1]).get("compatible", b"").split(b"\0"):
+        props[0] = ("compatible", b"onekvm,ax620q-npu\0")
+        pool = next((dict(c[1]) for c in root[2]
+                     if dict(c[1]).get("compatible") == b"onekvm,lazy-cma\0"), None)
+        if pool and "phandle" in pool:
+            props.append(("onekvm,lazy-cma", pool["phandle"]))
+    soc[2].append([NODE, props, []])
     open(sys.argv[2], 'wb').write(build(root, rsv, boot_cpu))
 
 

@@ -40,4 +40,13 @@ with tempfile.TemporaryDirectory() as d:
     assert rsv == [(0x40000000, 0x1000)]
     out[2][0][2].pop()
     assert out == root, 'other nodes changed'
+    root[1].append(('compatible', b'sipeed,nanokvm-go\0axera,ax620q\0axera,ax620e\0'))
+    a.write_bytes(t.build(root, [], 0))
+    sys.argv = ['x', str(a), str(b)]
+    t.main()
+    out, _, _ = t.parse(b.read_bytes())
+    go = dict(out[2][0][2][-1][1])
+    assert go.pop('compatible') == b'onekvm,ax620q-npu\0'
+    npu.pop('compatible')
+    assert go == npu, 'Go and Pro must use the same resources'
 print('ok   ax630c_npu_dtb adds the NPU node under /soc, idempotent')

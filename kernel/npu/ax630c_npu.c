@@ -24,12 +24,14 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/xarray.h>
 
 #include "../../include/uapi/onekvm/ax630c_npu.h"
+#include "../lazy_cma_client.h"
 
 #define EU(n)		(0x10000 * (n))
 #define DISP		0x40000
@@ -97,8 +99,24 @@ static bool cached = true;
 module_param(cached, bool, 0444);
 MODULE_PARM_DESC(cached, "Map NPU buffers cached and sync them explicitly");
 
+struct axnpu_cfg {
+	u32 eu_mux;
+	u32 eu_clock_mhz;
+};
+
+static const struct axnpu_cfg ax630c_cfg = {
+	.eu_mux = 4,		/* NPLL, 800 MHz */
+	.eu_clock_mhz = 800,
+};
+
+static const struct axnpu_cfg ax620q_cfg = {
+	.eu_mux = 3,		/* VPLL0, 594 MHz */
+	.eu_clock_mhz = 594,
+};
+
 struct axnpu {
 	struct device *dev;
+	const struct axnpu_cfg *cfg;
 	void __iomem *regs;
 	void __iomem *pmu;
 	phys_addr_t ocm_phys;
@@ -111,6 +129,7 @@ struct axnpu {
 };
 
 struct axnpu_buf {
+	struct ax_lazy_buffer lazy;
 	void *cpu;		/* coherent buffers */
 	struct page *pages;	/* cached buffers */
 	dma_addr_t dma;
@@ -119,6 +138,14 @@ struct axnpu_buf {
 
 static int axnpu_buf_alloc(struct device *dev, struct axnpu_buf *b)
 {
+	if (ax_lazy_enabled(dev)) {
+		int ret = ax_lazy_alloc(dev, b->size, &b->lazy, false);
+
+		if (ret)
+			return ret;
+		b->dma = sg_dma_address(b->lazy.sgt->sgl);
+		return 0;
+	}
 	if (cached) {
 		b->pages = dma_alloc_pages(dev, b->size, &b->dma, DMA_BIDIRECTIONAL, GFP_KERNEL);
 		if (!b->pages)
@@ -133,7 +160,9 @@ static int axnpu_buf_alloc(struct device *dev, struct axnpu_buf *b)
 
 static void axnpu_buf_free(struct device *dev, struct axnpu_buf *b)
 {
-	if (b->pages)
+	if (b->lazy.dbuf)
+		ax_lazy_free(&b->lazy);
+	else if (b->pages)
 		dma_free_pages(dev, b->size, b->pages, b->dma, DMA_BIDIRECTIONAL);
 	else
 		dma_free_coherent(dev, b->size, b->cpu, b->dma);
@@ -178,10 +207,10 @@ static void axnpu_hw_init(struct axnpu *npu)
 	int i;
 
 	w(npu, GLB + GLB_RST_CLR, 0xfff);
-	/* EU 800 MHz, GLB source 3, timer source 5 (switched with its clock off). */
+	/* AX620Q selects VPLL0 (594 MHz); AX630C uses NPLL (800 MHz). */
 	w(npu, GLB + GLB_EB0_CLR, 0x2);
 	mux = r(npu, GLB + GLB_MUX) & ~0xffu;
-	w(npu, GLB + GLB_MUX, mux | 4 | (3 << 3) | (5 << 5));
+	w(npu, GLB + GLB_MUX, mux | npu->cfg->eu_mux | (3 << 3) | (5 << 5));
 	w(npu, GLB + GLB_EB0_SET, 0x2);
 	w(npu, GLB + GLB_EB0_CLR, 0x4);
 	w(npu, GLB + GLB_EB0_SET, 0xfffffffb);
@@ -354,7 +383,8 @@ static long axnpu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case ONEKVM_AXNPU_IOC_INFO: {
 		struct onekvm_axnpu_info info = {
-			.struct_size = sizeof(info), .ocm_size = OCM_SIZE, .eu_clock_mhz = 800,
+			.struct_size = sizeof(info), .ocm_size = OCM_SIZE,
+			.eu_clock_mhz = f->npu->cfg->eu_clock_mhz,
 		};
 		return copy_to_user(uarg, &info, sizeof(info)) ? -EFAULT : 0;
 	}
@@ -423,7 +453,12 @@ static long axnpu_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			mutex_unlock(&f->lock);
 			return -EINVAL;
 		}
-		if (b->pages) {
+		if (b->lazy.dbuf) {
+			if (y.direction == ONEKVM_AXNPU_SYNC_TO_DEVICE)
+				wmb();
+			else
+				rmb();
+		} else if (b->pages) {
 			if (y.direction == ONEKVM_AXNPU_SYNC_TO_DEVICE)
 				dma_sync_single_for_device(f->npu->dev, b->dma + y.offset, size,
 							   DMA_BIDIRECTIONAL);
@@ -471,6 +506,8 @@ static int axnpu_mmap(struct file *file, struct vm_area_struct *vma)
 	if (!b || len > b->size)
 		return -EINVAL;
 	vma->vm_pgoff = 0;
+	if (b->lazy.dbuf)
+		return dma_buf_mmap(b->lazy.dbuf, vma, 0);
 	if (b->pages)
 		return dma_mmap_pages(f->npu->dev, vma, len, b->pages);
 	return dma_mmap_coherent(f->npu->dev, vma, b->cpu, b->dma, len);
@@ -525,6 +562,9 @@ static int axnpu_probe(struct platform_device *pdev)
 	if (!npu)
 		return -ENOMEM;
 	npu->dev = dev;
+	npu->cfg = of_device_get_match_data(dev);
+	if (!npu->cfg)
+		return -EINVAL;
 	mutex_init(&npu->lock);
 	init_completion(&npu->done);
 
@@ -545,6 +585,12 @@ static int axnpu_probe(struct platform_device *pdev)
 	rc = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (rc)
 		return rc;
+
+	if (ax_lazy_enabled(dev)) {
+		rc = ax_lazy_ready(dev);
+		if (rc)
+			return dev_err_probe(dev, rc, "lazy CMA pool unavailable\n");
+	}
 
 	irq = platform_get_irq_byname(pdev, "done");
 	if (irq < 0)
@@ -588,7 +634,8 @@ static void axnpu_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id axnpu_of_match[] = {
-	{ .compatible = "onekvm,ax630c-npu" },
+	{ .compatible = "onekvm,ax630c-npu", .data = &ax630c_cfg },
+	{ .compatible = "onekvm,ax620q-npu", .data = &ax620q_cfg },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, axnpu_of_match);
@@ -605,3 +652,5 @@ module_platform_driver(axnpu_driver);
 
 MODULE_DESCRIPTION("Open AX630C NPU driver");
 MODULE_LICENSE("GPL");
+
+MODULE_IMPORT_NS("DMA_BUF");
