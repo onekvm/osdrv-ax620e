@@ -15,7 +15,7 @@ NanoKVM Pro（AX630C）与 NanoKVM Go（AX620Q）的自有视频驱动，作为�
 
 | 路径 | 内容 |
 | --- | --- |
-| `tools/ax630c_npu_dtb.py` | 在 Pro DTB 的 `/soc` 下加入 NPU 节点（`onekvm,ax630c-npu`，寄存器 0x3800000、OCM 0x3000000、PMU 0x2100000，SPI 38/42）；内核 dts 不描述 NPU，由 distro 打包启动 DTB 时调用 |
+| `tools/ax630c_npu_dtb.py` | 在 Pro 或 Go DTB 的 `/soc` 下加入 NPU 节点（Pro 用 `onekvm,ax630c-npu`，Go 用 `onekvm,ax620q-npu` 并关联 `onekvm,lazy-cma`；寄存器 0x3800000、OCM 0x3000000、PMU 0x2100000，SPI 38/42）；内核 dts 不描述 NPU，由 distro 在 `ax620e_media_dtb.py` 之后调用 |
 | `tools/ax620e_media_dtb.py` | distro 打包启动镜像时改写 Pro 和 Go 的 DTB |
 | `kernel/vc8000e/vcenc/` | V4L2 编码器使用的 VC8000E 寄存器与码流头生成代码，原样取自 onekvm-video-ax630c，来源见 `UPSTREAM.md` |
 | `tests/` | 主机测试：`make -C tests test`（含 DTB 改写、编码器码控与参照实现逐帧对拍、VIN 帧率估计、VIN 缓存映射的缓存归属按缓存行模型检查） |

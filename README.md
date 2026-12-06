@@ -15,7 +15,7 @@ OneKVM's own video drivers for NanoKVM Pro (AX630C) and NanoKVM Go (AX620Q), bui
 
 | Path | Contents |
 | --- | --- |
-| `tools/ax630c_npu_dtb.py` | Adds the NPU node (`onekvm,ax630c-npu`, registers 0x3800000, OCM 0x3000000, PMU 0x2100000, SPI 38/42) under `/soc` in the Pro DTB; the kernel dts does not describe the NPU, so the distro calls this when packaging the boot DTB |
+| `tools/ax630c_npu_dtb.py` | Adds the NPU node (`onekvm,ax630c-npu` on Pro, `onekvm,ax620q-npu` with `onekvm,lazy-cma` on Go; registers 0x3800000, OCM 0x3000000, PMU 0x2100000, SPI 38/42) under `/soc` in the Pro or Go DTB; the kernel dts does not describe the NPU, so the distro runs this after `ax620e_media_dtb.py` when packaging the boot DTB |
 | `tools/ax620e_media_dtb.py` | Rewrites the Pro and Go DTBs when the distro packages the boot image |
 | `kernel/vc8000e/vcenc/` | VC8000E register and bitstream-header generation code used by the V4L2 encoder, taken verbatim from onekvm-video-ax630c; provenance in `UPSTREAM.md` |
 | `tests/` | Host tests: `make -C tests test` (includes DTB rewriting, frame-by-frame comparison of the encoder rate control against the reference implementation, the VIN frame-rate estimate, and the cache ownership of cached VIN mappings against a cache-line model) |

@@ -7,9 +7,9 @@
  * model (program bytes, OCM address table, queue descriptors, parameters).
  *
  * mmap offsets: ONEKVM_AXNPU_OCM_OFFSET maps the OCM (uncached); a buffer is
- * mapped at the offset returned by ALLOC. Buffers are mapped cached: SYNC
- * them to the device after the CPU writes and from the device before the
- * CPU reads what the NPU wrote.
+ * mapped at the offset returned by ALLOC. Buffers are mapped cached by
+ * default, or write-combine when backed by a shared lazy-CMA pool; always SYNC
+ * them to the device after CPU writes and from the device before CPU reads.
  */
 #ifndef ONEKVM_AX630C_NPU_H
 #define ONEKVM_AX630C_NPU_H

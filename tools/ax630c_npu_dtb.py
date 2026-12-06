@@ -19,6 +19,10 @@ The node goes under /soc (a simple bus with an identity mapping and two
 address and size cells; the GIC is the root's interrupt parent). An
 existing npu@3800000 node is replaced.
 
+On NanoKVM Go, the compatible is switched to "onekvm,ax620q-npu" and
+"onekvm,lazy-cma" is wired to the top-level lazy CMA node when present, so
+this script must run after ax620e_media_dtb.py.
+
 usage: ax630c_npu_dtb.py IN.dtb OUT.dtb
 """
 import struct
