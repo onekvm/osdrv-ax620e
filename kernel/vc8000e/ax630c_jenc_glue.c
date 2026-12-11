@@ -43,6 +43,8 @@ struct ax630c_jenc {
 	struct mutex ioctl_lock;
 	atomic_t opened;
 	bool wait_failed;
+	bool cached_buffers;
+	bool allocated;
 	int irq;
 	unsigned long initial_rate;
 };
@@ -55,6 +57,8 @@ static int ax630c_jenc_open(struct inode *inode, struct file *file)
 	if (atomic_cmpxchg(&jenc->opened, 0, 1))
 		return -EBUSY;
 	jenc->wait_failed = false;
+	jenc->cached_buffers = false;
+	jenc->allocated = false;
 	ret = hantrovcmd_open(inode, file);
 	if (ret)
 		atomic_set(&jenc->opened, 0);
@@ -104,8 +108,38 @@ static long ax630c_jenc_ioctl(struct file *file, unsigned int cmd,
 		ret = -EIO;
 	else if (cmd == HANTRO_IOCH_WAIT_CMDBUF)
 		ret = ax630c_jenc_wait(jenc, file, (u16 __user *)arg);
-	else
+	else if (cmd == HANTRO_IOCH_CACHE_FRAMEBUF) {
+		ret = jenc->allocated ? -EBUSY : 0;
+		if (!ret)
+			jenc->cached_buffers = true;
+	} else if (cmd == HANTRO_IOCH_SYNC_FRAMEBUF) {
+		struct framebuf_sync_parameter sync;
+
+		if (!jenc->cached_buffers)
+			ret = -EINVAL;
+		else if (copy_from_user(&sync, (void __user *)arg, sizeof(sync)))
+			ret = -EFAULT;
+		else
+			ret = vcmd_fb_sync(file, &sync);
+	} else {
 		ret = hantrovcmd_ioctl(file, cmd, arg);
+		if (cmd == HANTRO_IOCH_ALLOC_FRAMEBUF && !ret)
+			jenc->allocated = true;
+	}
+	mutex_unlock(&jenc->ioctl_lock);
+	return ret;
+}
+
+static int ax630c_jenc_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct ax630c_jenc *jenc = platform_get_drvdata(venc_pdev);
+	int ret = -ENOENT;
+
+	mutex_lock(&jenc->ioctl_lock);
+	if (jenc->cached_buffers)
+		ret = vcmd_fb_mmap_cached(vma);
+	if (ret == -ENOENT)
+		ret = hantrovcmd_mmap(file, vma);
 	mutex_unlock(&jenc->ioctl_lock);
 	return ret;
 }
@@ -182,7 +216,7 @@ static const struct file_operations jenc_fops = {
 	.open = ax630c_jenc_open,
 	.release = ax630c_jenc_release,
 	.unlocked_ioctl = ax630c_jenc_ioctl,
-	.mmap = hantrovcmd_mmap,
+	.mmap = ax630c_jenc_mmap,
 };
 
 int enc_pm_runtime_get(u32 core_id)
@@ -287,7 +321,7 @@ static int ax630c_jenc_probe(struct platform_device *pdev)
 	venc_pdev = pdev;
 	vcmd_fb_set_dev(dev);
 	/* JPEG bitstreams and test input use default CMA. VIN is imported. */
-	vcmd_fb_set_region(0, SZ_16M, true);
+	vcmd_fb_set_region(0, SZ_32M, true);
 	venc_vcmd_core_num = 1;
 	vc8000e_vcmd_core_array[0] = vc8000e_vcmd_core_array[1];
 	vc8000e_vcmd_core_array[0].vcmd_base_addr = regs->start;

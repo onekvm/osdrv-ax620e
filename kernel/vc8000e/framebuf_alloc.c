@@ -57,6 +57,7 @@ struct fb_alloc {
 	unsigned long size;
 	struct file *owner;
 	struct page *page;       /* CMA backing only */
+	atomic_t cached_vmas;
 	struct ax_lazy_buffer lazy;
 };
 
@@ -178,6 +179,10 @@ int vcmd_fb_free(struct file *filp, unsigned long bus)
 				ret = -EPERM;
 				break;
 			}
+			if (atomic_read(&a->cached_vmas)) {
+				ret = -EBUSY;
+				break;
+			}
 			list_del(&a->node);
 			found = a;
 			ret = 0;
@@ -221,6 +226,89 @@ int vcmd_fb_lookup(unsigned long phy, unsigned long *size)
 			ret = 0;
 			break;
 		}
+	}
+	mutex_unlock(&fb_lock);
+	return ret;
+}
+
+static void fb_vma_open(struct vm_area_struct *vma)
+{
+	struct fb_alloc *buffer = vma->vm_private_data;
+
+	atomic_inc(&buffer->cached_vmas);
+}
+
+static void fb_vma_close(struct vm_area_struct *vma)
+{
+	struct fb_alloc *buffer = vma->vm_private_data;
+
+	atomic_dec(&buffer->cached_vmas);
+}
+
+static const struct vm_operations_struct fb_vma_ops = {
+	.open = fb_vma_open,
+	.close = fb_vma_close,
+};
+
+int vcmd_fb_mmap_cached(struct vm_area_struct *vma)
+{
+	unsigned long bus = vma->vm_pgoff << PAGE_SHIFT;
+	struct fb_alloc *buffer;
+	int ret = -ENOENT;
+
+	mutex_lock(&fb_lock);
+	list_for_each_entry(buffer, &fb_list, node) {
+		if (buffer->bus != bus)
+			continue;
+		if (buffer->owner != vma->vm_file) {
+			ret = -EPERM;
+			break;
+		}
+		if (!buffer->page || vma_pages(vma) > buffer->size >> PAGE_SHIFT) {
+			ret = -EINVAL;
+			break;
+		}
+		vma->vm_pgoff = 0;
+		ret = dma_mmap_pages(fb_dev, vma, buffer->size, buffer->page);
+		if (!ret) {
+			vma->vm_ops = &fb_vma_ops;
+			vma->vm_private_data = buffer;
+			fb_vma_open(vma);
+		}
+		break;
+	}
+	mutex_unlock(&fb_lock);
+	return ret;
+}
+
+int vcmd_fb_sync(struct file *file, const struct framebuf_sync_parameter *sync)
+{
+	struct fb_alloc *buffer;
+	int ret = -ENOENT;
+
+	mutex_lock(&fb_lock);
+	list_for_each_entry(buffer, &fb_list, node) {
+		if (buffer->bus != sync->bus_addr)
+			continue;
+		if (buffer->owner != file) {
+			ret = -EPERM;
+			break;
+		}
+		if (!buffer->page || !sync->size || sync->offset > buffer->size ||
+		    sync->size > buffer->size - sync->offset || sync->for_cpu > 1) {
+			ret = -EINVAL;
+			break;
+		}
+		if (sync->for_cpu)
+			dma_sync_single_range_for_cpu(fb_dev, buffer->bus,
+						      sync->offset, sync->size,
+						      DMA_BIDIRECTIONAL);
+		else
+			dma_sync_single_range_for_device(fb_dev, buffer->bus,
+							 sync->offset, sync->size,
+							 DMA_BIDIRECTIONAL);
+		ret = 0;
+		break;
 	}
 	mutex_unlock(&fb_lock);
 	return ret;
