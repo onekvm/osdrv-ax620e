@@ -44,6 +44,7 @@ struct ax630c_jenc {
 	atomic_t opened;
 	bool wait_failed;
 	int irq;
+	unsigned long initial_rate;
 };
 
 static int ax630c_jenc_open(struct inode *inode, struct file *file)
@@ -262,9 +263,16 @@ static int ax630c_jenc_probe(struct platform_device *pdev)
 	jenc->reset = devm_reset_control_get_exclusive(dev, NULL);
 	if (IS_ERR(jenc->reset))
 		return dev_err_probe(dev, PTR_ERR(jenc->reset), "JENC reset\n");
+	/* The dedicated JENC mux has a 416 MHz OPP. Use it to leave room
+	 * within a 60 Hz frame period for capture, conversion and publication. */
+	jenc->initial_rate = clk_get_rate(jenc->clk);
+	ret = clk_set_rate(jenc->clk, 416000000);
+	if (ret)
+		dev_warn(dev, "cannot select JENC clock: %d\n", ret);
+	dev_info(dev, "JENC clock %lu Hz\n", clk_get_rate(jenc->clk));
 	ret = clk_prepare_enable(jenc->clk);
 	if (ret)
-		return ret;
+		goto restore_rate;
 	ret = reset_control_deassert(jenc->reset);
 	if (ret)
 		goto disable_clk;
@@ -307,6 +315,8 @@ free_pools:
 	reset_control_assert(jenc->reset);
 disable_clk:
 	clk_disable_unprepare(jenc->clk);
+restore_rate:
+	clk_set_rate(jenc->clk, jenc->initial_rate);
 	return ret;
 }
 
@@ -328,6 +338,7 @@ static void ax630c_jenc_remove(struct platform_device *pdev)
 	}
 	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_set_suspended(dev);
+	clk_set_rate(jenc->clk, jenc->initial_rate);
 }
 
 static const struct of_device_id ax630c_jenc_of_match[] = {
