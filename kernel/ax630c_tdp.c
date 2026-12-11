@@ -60,6 +60,7 @@ struct tdp_ctx {
 	struct v4l2_pix_format src, dst;
 	struct v4l2_rect crop;
 	u32 src_sequence, dst_sequence;
+	bool jpeg_csc;
 };
 struct tdp_buffer {
 	struct v4l2_m2m_buffer m2m;
@@ -170,6 +171,7 @@ static void tdp_program(struct tdp_ctx *ctx, dma_addr_t input, dma_addr_t output
 	/* Scale-only YUYV output: the vendor driver disables CSC (0x250 = 0) and
 	 * programs the writer with the same format code as the reader (0x13). */
 	bool yuv_out = d->pixelformat == V4L2_PIX_FMT_YUYV;
+	bool jpeg_out = ctx->jpeg_csc;
 	bool limited = s->quantization != V4L2_QUANTIZATION_FULL_RANGE;
 	bool bt709 = s->ycbcr_enc == V4L2_YCBCR_ENC_709;
 	int cy = limited ? 298 : 256;
@@ -232,6 +234,22 @@ static void tdp_program(struct tdp_ctx *ctx, dma_addr_t input, dma_addr_t output
 	tdp_write(tdp, 0x278, !yuv_out && limited ? 16 : 0);
 	for (i = 0x27c; i <= 0x28c; i += 4)
 		tdp_write(tdp, i, 0);
+	if (jpeg_out) {
+		/* BT.709 YUYV to full-range BT.601 YUYV. The packed writer
+		 * recentres chroma by 128. Allow for 8-bit input rounding
+		 * near the RGB gamut boundary, where 256 would wrap to 0.
+		 */
+		const s16 matrix[9] = {
+			cy, limited ? 30 : 26, limited ? 57 : 50,
+			0, limited ? 284 : 250, limited ? -32 : -28,
+			0, limited ? -21 : -19, limited ? 283 : 249,
+		};
+
+		tdp_write(tdp, 0x250, 1);
+		for (i = 0; i < ARRAY_SIZE(matrix); i++)
+			tdp_write(tdp, 0x254 + i * 4, matrix[i] & 0x7ff);
+		tdp_write(tdp, 0x278, limited ? 16 : 0);
+	}
 	tdp_write(tdp, 0x29c, 1);
 	tdp_write(tdp, 0x2a0, 1);
 	/* 0x28: little-endian RGB565, 0x13: packed YUYV (same code as the reader) */
@@ -268,11 +286,6 @@ static int tdp_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	stride = ALIGN(clamp_t(u32, mp->plane_fmt[0].bytesperline,
 				mp->width * bpp, 16384), 16);
 	size = stride * mp->height;
-	if (!out && mp->pixelformat == V4L2_PIX_FMT_RGB565) {
-		/* JENC reads complete 16x16 MCUs from the exported DMA-BUF. */
-		stride = ALIGN(stride, 32);
-		size = stride * ALIGN(mp->height, 16);
-	}
 	if (mp->pixelformat == V4L2_PIX_FMT_NV12)
 		size += size / 2;
 	mp->field = V4L2_FIELD_NONE;
@@ -300,11 +313,20 @@ static int tdp_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	} else {
 		struct tdp_ctx *ctx = file_ctx(file);
 
-		mp->colorspace = ctx->src.colorspace;
-		mp->ycbcr_enc = ctx->src.ycbcr_enc;
-		/* RGB is always full range; YUYV keeps the source's range. */
-		mp->quantization = mp->pixelformat == V4L2_PIX_FMT_YUYV ?
-			ctx->src.quantization : V4L2_QUANTIZATION_FULL_RANGE;
+		if (mp->pixelformat == V4L2_PIX_FMT_YUYV &&
+		    (mp->flags & V4L2_PIX_FMT_FLAG_SET_CSC) &&
+		    mp->colorspace == V4L2_COLORSPACE_JPEG) {
+			if (ctx->src.ycbcr_enc != V4L2_YCBCR_ENC_709)
+				return -EINVAL;
+			mp->ycbcr_enc = V4L2_YCBCR_ENC_601;
+			mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+			mp->plane_fmt[0].sizeimage = stride * ALIGN(mp->height, 16);
+		} else {
+			mp->colorspace = ctx->src.colorspace;
+			mp->ycbcr_enc = ctx->src.ycbcr_enc;
+			mp->quantization = mp->pixelformat == V4L2_PIX_FMT_YUYV ?
+				ctx->src.quantization : V4L2_QUANTIZATION_FULL_RANGE;
+		}
 	}
 	if (!mp->xfer_func)
 		mp->xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(mp->colorspace);
@@ -331,8 +353,14 @@ static int tdp_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
 		.colorspace = mp->colorspace, .ycbcr_enc = mp->ycbcr_enc,
 		.quantization = mp->quantization, .xfer_func = mp->xfer_func,
 	};
-	if (V4L2_TYPE_IS_OUTPUT(f->type))
+	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
 		ctx->crop = (struct v4l2_rect){ 0, 0, pix->width, pix->height };
+		ctx->jpeg_csc = false;
+	} else {
+		ctx->jpeg_csc = mp->pixelformat == V4L2_PIX_FMT_YUYV &&
+			(mp->flags & V4L2_PIX_FMT_FLAG_SET_CSC) &&
+			mp->colorspace == V4L2_COLORSPACE_JPEG;
+	}
 	return 0;
 }
 static int tdp_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
