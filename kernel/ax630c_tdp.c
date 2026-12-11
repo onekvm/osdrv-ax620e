@@ -320,6 +320,9 @@ static int tdp_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 				return -EINVAL;
 			mp->ycbcr_enc = V4L2_YCBCR_ENC_601;
 			mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+			/* JENC reads complete 16-pixel MCUs from packed YUYV. */
+			stride = ALIGN(stride, 32);
+			mp->plane_fmt[0].bytesperline = stride;
 			mp->plane_fmt[0].sizeimage = stride * ALIGN(mp->height, 16);
 		} else {
 			mp->colorspace = ctx->src.colorspace;
