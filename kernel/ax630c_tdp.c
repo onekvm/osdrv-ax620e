@@ -170,6 +170,7 @@ static void tdp_program(struct tdp_ctx *ctx, dma_addr_t input, dma_addr_t output
 	/* Scale-only YUYV output: the vendor driver disables CSC (0x250 = 0) and
 	 * programs the writer with the same format code as the reader (0x13). */
 	bool yuv_out = d->pixelformat == V4L2_PIX_FMT_YUYV;
+	bool jpeg_out = yuv_out && d->colorspace == V4L2_COLORSPACE_JPEG;
 	bool limited = s->quantization != V4L2_QUANTIZATION_FULL_RANGE;
 	bool bt709 = s->ycbcr_enc == V4L2_YCBCR_ENC_709;
 	int cy = limited ? 298 : 256;
@@ -232,6 +233,23 @@ static void tdp_program(struct tdp_ctx *ctx, dma_addr_t input, dma_addr_t output
 	tdp_write(tdp, 0x278, !yuv_out && limited ? 16 : 0);
 	for (i = 0x27c; i <= 0x28c; i += 4)
 		tdp_write(tdp, i, 0);
+	if (jpeg_out) {
+		/* BT.709 YUYV to full-range BT.601 YUYV. The CSC input's
+		 * chroma is signed. The packed-YUYV writer consumes Y/U/V
+		 * in the same row order as its input. */
+		const s16 matrix[9] = {
+			cy, limited ? 30 : 26, limited ? 57 : 50,
+			0, limited ? 288 : 253, limited ? -32 : -28,
+			0, limited ? -21 : -19, limited ? 287 : 252,
+		};
+
+		tdp_write(tdp, 0x250, 1);
+		for (i = 0; i < ARRAY_SIZE(matrix); i++)
+			tdp_write(tdp, 0x254 + i * 4, matrix[i] & 0x7ff);
+		tdp_write(tdp, 0x278, limited ? 16 : 0);
+		tdp_write(tdp, 0x288, 128);
+		tdp_write(tdp, 0x28c, 128);
+	}
 	tdp_write(tdp, 0x29c, 1);
 	tdp_write(tdp, 0x2a0, 1);
 	/* 0x28: little-endian RGB565, 0x13: packed YUYV (same code as the reader) */
@@ -295,11 +313,20 @@ static int tdp_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	} else {
 		struct tdp_ctx *ctx = file_ctx(file);
 
-		mp->colorspace = ctx->src.colorspace;
-		mp->ycbcr_enc = ctx->src.ycbcr_enc;
-		/* RGB is always full range; YUYV keeps the source's range. */
-		mp->quantization = mp->pixelformat == V4L2_PIX_FMT_YUYV ?
-			ctx->src.quantization : V4L2_QUANTIZATION_FULL_RANGE;
+		if (mp->pixelformat == V4L2_PIX_FMT_YUYV &&
+		    (mp->flags & V4L2_PIX_FMT_FLAG_SET_CSC) &&
+		    mp->colorspace == V4L2_COLORSPACE_JPEG) {
+			if (ctx->src.ycbcr_enc != V4L2_YCBCR_ENC_709)
+				return -EINVAL;
+			mp->ycbcr_enc = V4L2_YCBCR_ENC_601;
+			mp->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+			mp->plane_fmt[0].sizeimage = stride * ALIGN(mp->height, 16);
+		} else {
+			mp->colorspace = ctx->src.colorspace;
+			mp->ycbcr_enc = ctx->src.ycbcr_enc;
+			mp->quantization = mp->pixelformat == V4L2_PIX_FMT_YUYV ?
+				ctx->src.quantization : V4L2_QUANTIZATION_FULL_RANGE;
+		}
 	}
 	if (!mp->xfer_func)
 		mp->xfer_func = V4L2_MAP_XFER_FUNC_DEFAULT(mp->colorspace);
