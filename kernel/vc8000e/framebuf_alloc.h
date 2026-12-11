@@ -45,6 +45,18 @@ struct dmabuf_import_parameter {
 #define HANTRO_IOCH_IMPORT_DMABUF  _IOWR('k', 38, struct dmabuf_import_parameter)
 #define HANTRO_IOCH_RELEASE_DMABUF _IOWR('k', 39, struct dmabuf_import_parameter)
 
+/* The JENC instance can opt into cached frame-buffer mappings before
+ * allocation. Ownership transitions operate on a bounded byte range. */
+struct framebuf_sync_parameter {
+	unsigned long bus_addr;
+	unsigned int offset;
+	unsigned int size;
+	unsigned int for_cpu;
+};
+
+#define HANTRO_IOCH_CACHE_FRAMEBUF _IO('k', 40)
+#define HANTRO_IOCH_SYNC_FRAMEBUF _IOW('k', 41, struct framebuf_sync_parameter)
+
 #ifdef __KERNEL__
 #include <linux/mm.h>
 struct file;
@@ -66,6 +78,8 @@ int vcmd_dmabuf_release(struct file *filp, unsigned long bus);
 int vcmd_fb_lookup(unsigned long phy, unsigned long *size);
 int vcmd_fb_remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
 			    unsigned long pfn, unsigned long size, pgprot_t prot);
+int vcmd_fb_mmap_cached(struct vm_area_struct *vma);
+int vcmd_fb_sync(struct file *file, const struct framebuf_sync_parameter *sync);
 #endif
 
 #endif /* FRAMEBUF_ALLOC_H */

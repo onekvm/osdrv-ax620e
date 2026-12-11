@@ -20,6 +20,12 @@ ax630c_venc_vcmd-y := ax630c_vcmd_glue.o \
 		      eswin/vcmdswhwregisters.o \
 		      eswin/bidirect_list.o
 
+obj-m += ax630c_jenc_vcmd.o
+ax630c_jenc_vcmd-y := ax630c_jenc_glue.o \
+		      framebuf_alloc.o \
+		      eswin/vcmdswhwregisters.o \
+		      eswin/bidirect_list.o
+
 # V4L2 encoder: builds the vendored vcenc headers (vcenc/UPSTREAM.md)
 # unmodified against kernel stand-ins for <stdint.h> and <string.h>.
 obj-m += ax630c_venc_v4l2.o
